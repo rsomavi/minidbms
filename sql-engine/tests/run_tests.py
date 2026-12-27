@@ -25,8 +25,12 @@ def run_test_file(test_file):
     print(result.stdout)
     if result.stderr:
         print("STDERR:", result.stderr)
-    
-    return result.returncode == 0
+
+    combined_output = f"{result.stdout}\n{result.stderr}" if result.stderr else result.stdout
+    reported_failure = "FAIL" in combined_output
+    success = (result.returncode == 0) and not reported_failure
+
+    return success, reported_failure, result.returncode
 
 
 def main():
@@ -55,8 +59,12 @@ def main():
             results[test_file] = False
             continue
         
-        success = run_test_file(test_path)
-        results[test_file] = success
+        success, reported_failure, returncode = run_test_file(test_path)
+        results[test_file] = {
+            "passed": success,
+            "reported_failure": reported_failure,
+            "returncode": returncode,
+        }
     
     # Print summary
     print("\n" + "=" * 60)
@@ -64,18 +72,30 @@ def main():
     print("=" * 60)
     
     all_passed = True
-    for test_file, passed in results.items():
+    passed_files = 0
+    failed_files = []
+
+    for test_file, result in results.items():
+        passed = result["passed"]
         status = "PASS" if passed else "FAIL"
         print(f"{status}: {test_file}")
         if not passed:
             all_passed = False
-    
+            failed_files.append(test_file)
+        else:
+            passed_files += 1
+
     print()
     print("=" * 60)
     if all_passed:
         print("ALL TESTS PASSED")
     else:
         print("SOME TESTS FAILED")
+    print(f"{passed_files} test files passed, {len(failed_files)} test files failed")
+    if failed_files:
+        print("Failed files:")
+        for test_file in failed_files:
+            print(f"- {test_file}")
     print("=" * 60)
     
     return 0 if all_passed else 1

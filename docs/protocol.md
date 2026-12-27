@@ -432,6 +432,29 @@ END\n
 
 ---
 
+### DROP TABLE
+
+Remove a table and its associated table file and index artifacts.
+
+**Request:**
+```
+DROP TABLE <table_name>\n
+```
+
+**Response (success):**
+```
+OK\n
+END\n
+```
+
+**Response (not found):**
+```
+ERR ERROR table not found\n
+END\n
+```
+
+---
+
 ### UPDATE
 
 Replace a row's data in place by RowID.
@@ -695,6 +718,33 @@ END\n
 
 ---
 
+### BTREE_DUMP
+
+Return the full B+ tree for a table in breadth-first order.
+
+**Request:**
+```
+BTREE_DUMP <table_name>\n
+```
+
+**Response:**
+```
+OK\n
+BTREE_DUMP <table_name>\n
+HEIGHT <n>\n
+N_ENTRIES <n>\n
+N_NODES <n>\n
+NODE page_id=<n> type=<INTERNAL|LEAF> level=<n> n_keys=<n> keys=[k1,k2,...] children=[c1,c2,...] row_ids=[r1,r2,...] next_leaf=<n>\n
+...
+METRICS hits=<n> misses=<n> evictions=<n> hit_rate=<f>\n
+END\n
+```
+
+**Errors:**
+- `ERROR no index for table <table_name>` if the table has no index.
+
+---
+
 ## Versioning
 
 This document describes **MINIDBMS-RESP v1**.
@@ -719,3 +769,5 @@ Future versions may add:
 | v1.6 | 2026-05 | Add TRACE_START, TRACE_STOP, TRACE_CLEAR — generic trace mode for OPT offline feeding, workload reproduction and access pattern analysis |
 | v1.7 | 2026-05 | Enrich TRACE_STOP with per-event frame snapshots, eviction metadata and pool-size header for cache inspection playback |
 | v1.8 | 2026-05 | Add `INDEX_LOOKUP <table> <key>` — returns `ROW_ID <row_id>` or `NOT_FOUND` for indexed primary-key lookups |
+| v1.9 | 2026-05 | Add `BTREE_DUMP <table>` — returns the full B+ tree in BFS order |
+| v1.9 | 2026-05 | Add `DROP TABLE <table>` — removes table data, index and schema |

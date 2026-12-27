@@ -2,7 +2,7 @@
 # Executes query plans against a storage backend
 
 from ast_nodes import Condition, LogicalCondition, NotCondition
-from planner import SelectPlan, CountPlan, SumPlan, AvgPlan, MinPlan, MaxPlan, \
+from planner import SelectPlan, IndexLookupPlan, CountPlan, SumPlan, AvgPlan, MinPlan, MaxPlan, \
                     CreateTablePlan, InsertPlan, DeletePlan, UpdatePlan
 
 
@@ -30,6 +30,8 @@ class QueryExecutor:
         """
         if isinstance(plan, SelectPlan):
             return self._execute_select(plan)
+        elif isinstance(plan, IndexLookupPlan):
+            return self._execute_index_lookup(plan)
         elif isinstance(plan, CountPlan):
             return self._execute_count(plan)
         elif isinstance(plan, SumPlan):
@@ -146,6 +148,27 @@ class QueryExecutor:
             rows = self._apply_order_by(rows, plan)
             rows = self._apply_limit(rows, plan)
         
+        return self._apply_projection(rows, plan)
+
+    def _execute_index_lookup(self, plan: IndexLookupPlan):
+        """
+        Execute a primary-key equality lookup via the storage index.
+        Falls back to a normal SELECT when the table has no usable index.
+        """
+        try:
+            row_id = self.storage.index_lookup(plan.table, plan.pk_value)
+        except RuntimeError:
+            return self._execute_select(plan.fallback_plan)
+
+        if row_id is None:
+            return []
+
+        row = self.storage.get_row(plan.table, row_id)
+        if row is None:
+            return []
+
+        rows = [row]
+        rows = self._apply_limit(rows, plan)
         return self._apply_projection(rows, plan)
     
     def _apply_join(self, plan: SelectPlan):

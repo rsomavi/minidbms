@@ -21,6 +21,15 @@ class SelectPlan:
         self.join_condition = join_condition
 
 
+class IndexLookupPlan:
+    """Logical plan node for PK equality lookup via storage index."""
+
+    def __init__(self, table: str, pk_column: str, pk_value: int):
+        self.table = table
+        self.pk_column = pk_column
+        self.pk_value = pk_value
+
+
 class CountPlan:
     """Logical plan node for COUNT(*) queries."""
     
@@ -72,6 +81,9 @@ class MaxPlan:
 
 class QueryPlanner:
     """Converts AST nodes into query plans."""
+
+    def __init__(self, schema_provider=None):
+        self.schema_provider = schema_provider
     
     def plan(self, ast):
         """
@@ -169,7 +181,7 @@ class QueryPlanner:
                         elif func == 'max':
                             max_column = col_name
         
-        plan = SelectPlan(
+        fallback_plan = SelectPlan(
             columns=select_node.columns,
             table=select_node.table,
             where=select_node.where,
@@ -182,12 +194,66 @@ class QueryPlanner:
             join_condition=getattr(select_node, 'join_condition', None)
         )
         # Store aggregate column info on the plan
-        plan.sum_column = sum_column
-        plan.avg_column = avg_column
-        plan.min_column = min_column
-        plan.max_column = max_column
-        
+        fallback_plan.sum_column = sum_column
+        fallback_plan.avg_column = avg_column
+        fallback_plan.min_column = min_column
+        fallback_plan.max_column = max_column
+
+        index_plan = self._maybe_plan_index_lookup(select_node, fallback_plan)
+        if index_plan is not None:
+            return index_plan
+
+        return fallback_plan
+
+    def _maybe_plan_index_lookup(self, select_node: SelectQuery, fallback_plan: SelectPlan):
+        where = select_node.where
+        if where is None or not isinstance(where, Condition):
+            return None
+        if where.operator != '=' or not isinstance(where.value, int):
+            return None
+        if getattr(select_node, 'join_table', None):
+            return None
+        if getattr(select_node, 'group_by', None):
+            return None
+        if getattr(select_node, 'having', None):
+            return None
+        if getattr(select_node, 'order_by', None):
+            return None
+        if getattr(select_node, 'distinct', False):
+            return None
+
+        pk_column = self._get_pk_column(select_node.table)
+        if pk_column is None or where.column != pk_column:
+            return None
+
+        plan = IndexLookupPlan(
+            table=select_node.table,
+            pk_column=pk_column,
+            pk_value=where.value,
+        )
+        plan.columns = select_node.columns
+        plan.where = select_node.where
+        plan.limit = select_node.limit
+        plan.distinct = getattr(select_node, 'distinct', False)
+        plan.order_by = getattr(select_node, 'order_by', None)
+        plan.group_by = getattr(select_node, 'group_by', None)
+        plan.having = getattr(select_node, 'having', None)
+        plan.join_table = getattr(select_node, 'join_table', None)
+        plan.join_condition = getattr(select_node, 'join_condition', None)
+        plan.fallback_plan = fallback_plan
         return plan
+
+    def _get_pk_column(self, table_name):
+        if self.schema_provider is not None:
+            try:
+                schema = self.schema_provider(table_name)
+            except Exception:
+                schema = None
+            if schema:
+                for column in schema:
+                    if column.get("pk"):
+                        return column.get("name")
+        return "id"
     
     def _plan_count(self, count_node: CountQuery):
         """

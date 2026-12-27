@@ -11,6 +11,7 @@
 import socket
 import struct
 import math
+import re
 
 from table import Table
 
@@ -39,6 +40,142 @@ class ServerStorage:
         columns = self._fetch_schema(table_name)
         rows    = self._fetch_rows(table_name, columns)
         return Table(table_name, rows)
+
+    def index_lookup(self, table_name: str, key: int) -> int | None:
+        """
+        Send INDEX_LOOKUP <table_name> <key> to the server.
+        Returns the row_id (int) if found, None if not found.
+        Raises RuntimeError on connection or protocol error.
+        """
+        sock = self._connect()
+        try:
+            self._send(sock, f"INDEX_LOOKUP {table_name} {int(key)}")
+            resp = self._read_response(sock)
+        except OSError as exc:
+            raise RuntimeError(f"INDEX_LOOKUP {table_name} failed: {exc}") from exc
+        finally:
+            sock.close()
+
+        if resp["status"] == "ERR":
+            raise RuntimeError(resp.get("err_line", "ERR INDEX_LOOKUP failed"))
+
+        for line in resp["lines"]:
+            if line.startswith("ROW_ID "):
+                return int(line.split()[1])
+            if line == "NOT_FOUND":
+                return None
+
+        raise RuntimeError("INDEX_LOOKUP protocol error: missing ROW_ID/NOT_FOUND")
+
+    def get_row(self, table_name: str, row_id: int) -> dict | None:
+        """
+        Send GET <table_name> <row_id> to the server.
+        Returns the row as a dict, or None if not found.
+        """
+        columns = self._fetch_schema(table_name)
+        sock = self._connect()
+        try:
+            self._send(sock, f"GET {table_name} {int(row_id)}")
+            resp = self._read_response(sock, columns=columns)
+        except OSError as exc:
+            raise RuntimeError(f"GET {table_name} failed: {exc}") from exc
+        finally:
+            sock.close()
+
+        if resp["status"] == "OK":
+            if resp["rows"]:
+                return resp["rows"][0]
+            if "NOT_FOUND" in resp["lines"]:
+                return None
+            return None
+
+        # Backward-compatibility fallback for servers that do not expose GET.
+        for row, current_row_id in self._fetch_rows_with_ids(table_name, columns):
+            if current_row_id == row_id:
+                return row
+        return None
+
+    def btree_dump(self, table_name: str) -> dict:
+        """
+        Returns:
+        {
+          "table": str,
+          "height": int,
+          "n_entries": int,
+          "n_nodes": int,
+          "nodes": [
+            {
+              "page_id": int,
+              "type": "INTERNAL" | "LEAF",
+              "level": int,
+              "n_keys": int,
+              "keys": [int, ...],
+              "children": [int, ...],
+              "row_ids": [int, ...],
+              "next_leaf": int
+            }
+          ]
+        }
+        Raises RuntimeError if no index or protocol error.
+        """
+        sock = self._connect()
+        try:
+            self._send(sock, f"BTREE_DUMP {table_name}")
+            resp = self._read_response(sock)
+        except OSError as exc:
+            raise RuntimeError(f"BTREE_DUMP {table_name} failed: {exc}") from exc
+        finally:
+            sock.close()
+
+        if resp["status"] == "ERR":
+            raise RuntimeError(resp.get("err_line", f"BTREE_DUMP {table_name} failed"))
+
+        result = {
+            "table": table_name,
+            "height": 0,
+            "n_entries": 0,
+            "n_nodes": 0,
+            "nodes": [],
+        }
+
+        for line in resp["lines"]:
+            if line.startswith("BTREE_DUMP "):
+                result["table"] = line.split(" ", 1)[1]
+            elif line.startswith("HEIGHT "):
+                result["height"] = int(line.split()[1])
+            elif line.startswith("N_ENTRIES "):
+                result["n_entries"] = int(line.split()[1])
+            elif line.startswith("N_NODES "):
+                result["n_nodes"] = int(line.split()[1])
+            elif line.startswith("NODE "):
+                result["nodes"].append(self._parse_btree_node(line))
+
+        if result["n_nodes"] == 0 and result["nodes"]:
+            result["n_nodes"] = len(result["nodes"])
+
+        return result
+
+    def drop_table(self, table_name: str) -> bool:
+        """
+        Send DROP TABLE <table_name>.
+        Returns True on success, False if table not found.
+        """
+        sock = self._connect()
+        try:
+            self._send(sock, f"DROP TABLE {table_name}")
+            resp = self._read_response(sock)
+        except OSError as exc:
+            raise RuntimeError(f"DROP TABLE {table_name} failed: {exc}") from exc
+        finally:
+            sock.close()
+
+        if resp["status"] == "OK":
+            return True
+
+        err_line = resp.get("err_line", "")
+        if "table not found" in err_line.lower():
+            return False
+        raise RuntimeError(err_line or f"DROP TABLE {table_name} failed")
 
     # =========================================================================
     # Schema — SCHEMA <table_name>
@@ -156,6 +293,39 @@ class ServerStorage:
                 raise ValueError(f"Unknown column type: {col_type}")
 
         return row
+
+    def _parse_btree_node(self, line: str) -> dict:
+        pattern = (
+            r"^NODE "
+            r"page_id=(?P<page_id>-?\d+) "
+            r"type=(?P<type>INTERNAL|LEAF) "
+            r"level=(?P<level>-?\d+) "
+            r"n_keys=(?P<n_keys>\d+) "
+            r"keys=(?P<keys>\[[^\]]*\]) "
+            r"children=(?P<children>\[[^\]]*\]) "
+            r"row_ids=(?P<row_ids>\[[^\]]*\]) "
+            r"next_leaf=(?P<next_leaf>-?\d+)$"
+        )
+        match = re.match(pattern, line)
+        if not match:
+            raise RuntimeError(f"BTREE_DUMP protocol error: malformed node line: {line}")
+
+        return {
+            "page_id": int(match.group("page_id")),
+            "type": match.group("type"),
+            "level": int(match.group("level")),
+            "n_keys": int(match.group("n_keys")),
+            "keys": self._parse_int_list(match.group("keys")),
+            "children": self._parse_int_list(match.group("children")),
+            "row_ids": self._parse_int_list(match.group("row_ids")),
+            "next_leaf": int(match.group("next_leaf")),
+        }
+
+    def _parse_int_list(self, value: str) -> list[int]:
+        inner = value.strip()[1:-1].strip()
+        if not inner:
+            return []
+        return [int(part.strip()) for part in inner.split(",")]
 
     # =========================================================================
     # Protocol I/O
@@ -394,11 +564,10 @@ class ServerStorage:
     def ping(self) -> bool:
         """Returns True if server is alive."""
         try:
-            sock = self._connect()
-            self._send(sock, "PING")
-            resp = self._read_response(sock)
-            sock.close()
-            return resp["status"] == "OK"
+            with self._connect() as sock:
+                self._send(sock, "PING")
+                resp = self._read_response(sock)
+                return resp["status"] == "OK"
         except Exception:
             return False
 

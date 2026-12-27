@@ -127,6 +127,16 @@ int protocol_read_request(int client_fd, Request *req) {
 
         sscanf(line + 13, "%63s %1023s", req->table_name, req->args);
         return 0;
+    } else if (strncmp(line, "DROP TABLE ", 11) == 0) {
+        req->op = OP_DROP_TABLE;
+        req->table_name[0] = '\0';
+        sscanf(line + 11, "%63s", req->table_name);
+        return 0;
+    } else if (strncmp(line, "BTREE_DUMP ", 11) == 0) {
+        req->op = OP_BTREE_DUMP;
+        req->table_name[0] = '\0';
+        sscanf(line + 11, "%63s", req->table_name);
+        return 0;
     } else if (strncmp(line, "UPDATE ", 7) == 0) { // UPDATE <table_name> <row_id> <payload_size>\n
         req->op            = OP_UPDATE;             // <binary serialized row>
         req->table_name[0] = '\0';

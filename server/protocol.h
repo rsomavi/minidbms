@@ -4,7 +4,7 @@
 #include <stddef.h>
 
 // ============================================================================
-// Operation types — protocol v1.8
+// Operation types — protocol v1.9
 // ============================================================================
 
 typedef enum {
@@ -20,6 +20,8 @@ typedef enum {
     OP_TRACE_STOP,
     OP_TRACE_CLEAR,
     OP_INDEX_LOOKUP,
+    OP_DROP_TABLE,
+    OP_BTREE_DUMP,
     OP_UNKNOWN
 } OperationType;
 

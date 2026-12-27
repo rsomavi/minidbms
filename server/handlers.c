@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
+#include <unistd.h>
 
 #include "handlers.h"
 #include "../storage-engine/page.h"
@@ -87,6 +89,126 @@ static int extract_int_column_from_row(const Schema *schema, const char *row_dat
     return -1;
 }
 
+static int build_table_path(char *path, size_t path_size,
+                            const char *data_dir, const char *table_name,
+                            const char *ext) {
+    int written;
+
+    if (path == NULL || data_dir == NULL || table_name == NULL || ext == NULL) {
+        return -1;
+    }
+
+    written = snprintf(path, path_size, "%s/%s%s", data_dir, table_name, ext);
+    if (written < 0 || (size_t)written >= path_size) {
+        return -1;
+    }
+
+    return 0;
+}
+
+static void close_index_handle(IndexManager *im, const char *table_name) {
+    if (im == NULL || table_name == NULL) {
+        return;
+    }
+
+    for (int i = 0; i < im->n_handles; i++) {
+        if (strcmp(im->handles[i].table_name, table_name) != 0) {
+            continue;
+        }
+
+        if (im->handles[i].fd >= 0) {
+            close(im->handles[i].fd);
+        }
+
+        for (int j = i; j < im->n_handles - 1; j++) {
+            im->handles[j] = im->handles[j + 1];
+        }
+
+        memset(&im->handles[im->n_handles - 1], 0, sizeof(im->handles[0]));
+        im->handles[im->n_handles - 1].fd = -1;
+        im->n_handles--;
+        return;
+    }
+}
+
+static void discard_buffered_table_pages(BufferManager *bm, const char *table_name) {
+    if (bm == NULL || table_name == NULL) {
+        return;
+    }
+
+    for (int i = 0; i < bm->pool.num_frames; i++) {
+        BufferFrame *frame = &bm->pool.frames[i];
+
+        if (frame->state == FRAME_FREE || strcmp(frame->table_name, table_name) != 0) {
+            continue;
+        }
+
+        pt_remove(&bm->pt, frame->table_name, frame->page_id);
+        memset(frame, 0, sizeof(*frame));
+        frame->page_id = FRAME_INVALID_PAGE;
+        frame->state = FRAME_FREE;
+    }
+}
+
+static IndexHandle *get_or_open_index(Server *srv, const char *table_name, Schema *schema_out) {
+    IndexHandle *handle;
+
+    if (srv == NULL || table_name == NULL) {
+        return NULL;
+    }
+
+    handle = index_manager_get(&srv->im, table_name);
+    if (handle != NULL) {
+        return handle;
+    }
+
+    if (schema_out == NULL) {
+        return NULL;
+    }
+
+    if (schema_load(schema_out, table_name, srv->data_dir) != 0) {
+        return NULL;
+    }
+
+    if (!schema_has_index(schema_out)) {
+        return NULL;
+    }
+
+    if (index_manager_open(&srv->im, table_name) != 0) {
+        return NULL;
+    }
+
+    return index_manager_get(&srv->im, table_name);
+}
+
+static void append_int_list(char *dest, size_t dest_size, const int *values, int count) {
+    size_t len;
+
+    if (dest == NULL || dest_size == 0) {
+        return;
+    }
+
+    dest[0] = '\0';
+    strncat(dest, "[", dest_size - 1);
+
+    len = strlen(dest);
+    for (int i = 0; i < count && len + 2 < dest_size; i++) {
+        char number[32];
+        int written = snprintf(number, sizeof(number), "%s%d", (i == 0) ? "" : ",", values[i]);
+
+        if (written < 0 || len + (size_t)written + 1 >= dest_size) {
+            break;
+        }
+
+        strncat(dest, number, dest_size - strlen(dest) - 1);
+        len = strlen(dest);
+    }
+
+    if (strlen(dest) + 1 < dest_size) {
+        strncat(dest, "]", dest_size - strlen(dest) - 1);
+    }
+}
+
 // ============================================================================
 // Internal helper: append metrics footer to response
 // ============================================================================
@@ -143,6 +265,12 @@ void handler_dispatch(Server *srv, int client_fd, Request *req) {
             break;
         case OP_INDEX_LOOKUP:
             handler_index_lookup(srv, client_fd, req);
+            break;
+        case OP_DROP_TABLE:
+            handler_drop_table(srv, client_fd, req);
+            break;
+        case OP_BTREE_DUMP:
+            handler_btree_dump(srv, client_fd, req);
             break;
         case OP_UNKNOWN:
         default: {
@@ -1041,13 +1169,7 @@ void handler_index_lookup(Server *srv, int client_fd, Request *req) {
         return;
     }
 
-    handle = index_manager_get(&srv->im, req->table_name);
-    if (!handle &&
-        schema_load(&schema, req->table_name, srv->data_dir) == 0 &&
-        schema_has_index(&schema) &&
-        index_manager_open(&srv->im, req->table_name) == 0) {
-        handle = index_manager_get(&srv->im, req->table_name);
-    }
+    handle = get_or_open_index(srv, req->table_name, &schema);
 
     if (!handle) {
         char line[160];
@@ -1073,6 +1195,174 @@ void handler_index_lookup(Server *srv, int client_fd, Request *req) {
         snprintf(line, sizeof(line), "ROW_ID %d\n", row_id);
         protocol_response_append(&rb, line);
     }
+    append_metrics(&rb, srv);
+    protocol_response_append(&rb, "END\n");
+    protocol_response_send(&rb, client_fd);
+    protocol_response_free(&rb);
+}
+
+void handler_drop_table(Server *srv, int client_fd, Request *req) {
+    ResponseBuf rb;
+    char db_path[PATH_MAX];
+    char idx_path[PATH_MAX];
+    char schema_path[PATH_MAX];
+    int db_removed;
+
+    protocol_response_init(&rb);
+
+    if (req->table_name[0] == '\0') {
+        protocol_response_append(&rb, "ERR ERROR table not found\n");
+        protocol_response_append(&rb, "END\n");
+        protocol_response_send(&rb, client_fd);
+        protocol_response_free(&rb);
+        return;
+    }
+
+    if (build_table_path(db_path, sizeof(db_path), srv->data_dir, req->table_name, ".db") != 0 ||
+        access(db_path, F_OK) != 0) {
+        protocol_response_append(&rb, "ERR ERROR table not found\n");
+        protocol_response_append(&rb, "END\n");
+        protocol_response_send(&rb, client_fd);
+        protocol_response_free(&rb);
+        return;
+    }
+
+    build_table_path(idx_path, sizeof(idx_path), srv->data_dir, req->table_name, ".idx");
+    build_table_path(schema_path, sizeof(schema_path), srv->data_dir, req->table_name, ".schema");
+
+    close_index_handle(&srv->im, req->table_name);
+    discard_buffered_table_pages(&srv->bm, req->table_name);
+
+    db_removed = remove(db_path);
+    remove(idx_path);
+    remove(schema_path);
+
+    if (db_removed != 0) {
+        protocol_response_append(&rb, "ERR IO_ERROR failed to remove table\n");
+        protocol_response_append(&rb, "END\n");
+        protocol_response_send(&rb, client_fd);
+        protocol_response_free(&rb);
+        return;
+    }
+
+    protocol_response_append(&rb, "OK\n");
+    protocol_response_append(&rb, "END\n");
+    protocol_response_send(&rb, client_fd);
+    protocol_response_free(&rb);
+}
+
+void handler_btree_dump(Server *srv, int client_fd, Request *req) {
+    ResponseBuf rb;
+    Schema schema;
+    IndexHandle *handle;
+    int queue[4096];
+    int levels[4096];
+    int head = 0;
+    int tail = 0;
+    int n_nodes = 0;
+
+    protocol_response_init(&rb);
+
+    if (req->table_name[0] == '\0') {
+        protocol_response_append(&rb, "ERR INVALID_ARGS missing table name\n");
+        protocol_response_append(&rb, "END\n");
+        protocol_response_send(&rb, client_fd);
+        protocol_response_free(&rb);
+        return;
+    }
+
+    handle = get_or_open_index(srv, req->table_name, &schema);
+    if (!handle) {
+        char line[160];
+
+        snprintf(line, sizeof(line), "ERR ERROR no index for table %s\n", req->table_name);
+        protocol_response_append(&rb, line);
+        protocol_response_append(&rb, "END\n");
+        protocol_response_send(&rb, client_fd);
+        protocol_response_free(&rb);
+        return;
+    }
+
+    protocol_response_append(&rb, "OK\n");
+
+    {
+        char line[128];
+
+        snprintf(line, sizeof(line), "BTREE_DUMP %s\n", req->table_name);
+        protocol_response_append(&rb, line);
+        snprintf(line, sizeof(line), "HEIGHT %d\n", handle->meta.height);
+        protocol_response_append(&rb, line);
+        snprintf(line, sizeof(line), "N_ENTRIES %d\n", handle->meta.n_entries);
+        protocol_response_append(&rb, line);
+
+        if (handle->meta.root_page_id > 0) {
+            queue[tail] = handle->meta.root_page_id;
+            levels[tail] = 0;
+            tail++;
+        }
+
+        while (head < tail) {
+            BTreeNode node;
+            int page_id = queue[head];
+            int level = levels[head];
+
+            head++;
+
+            if (btree_read_node(handle->fd, page_id, &node) != 0) {
+                continue;
+            }
+
+            n_nodes++;
+
+            if (node.type == BTREE_INTERNAL) {
+                for (int i = 0; i < node.n_keys + 1 && tail < 4096; i++) {
+                    queue[tail] = node.children[i];
+                    levels[tail] = level + 1;
+                    tail++;
+                }
+            }
+        }
+
+        snprintf(line, sizeof(line), "N_NODES %d\n", n_nodes);
+        protocol_response_append(&rb, line);
+
+        for (int i = 0; i < tail; i++) {
+            BTreeNode node;
+            char keys[1024];
+            char children[1024];
+            char row_ids[1024];
+            char node_line[4096];
+
+            if (btree_read_node(handle->fd, queue[i], &node) != 0) {
+                continue;
+            }
+
+            append_int_list(keys, sizeof(keys), node.keys, node.n_keys);
+            if (node.type == BTREE_INTERNAL) {
+                append_int_list(children, sizeof(children), node.children, node.n_keys + 1);
+                append_int_list(row_ids, sizeof(row_ids), node.row_ids, 0);
+            } else {
+                append_int_list(children, sizeof(children), node.children, 0);
+                append_int_list(row_ids, sizeof(row_ids), node.row_ids, node.n_keys);
+            }
+
+            snprintf(
+                node_line,
+                sizeof(node_line),
+                "NODE page_id=%d type=%s level=%d n_keys=%d keys=%s children=%s row_ids=%s next_leaf=%d\n",
+                queue[i],
+                node.type == BTREE_INTERNAL ? "INTERNAL" : "LEAF",
+                levels[i],
+                node.n_keys,
+                keys,
+                children,
+                row_ids,
+                node.type == BTREE_LEAF ? node.next_leaf : -1
+            );
+            protocol_response_append(&rb, node_line);
+        }
+    }
+
     append_metrics(&rb, srv);
     protocol_response_append(&rb, "END\n");
     protocol_response_send(&rb, client_fd);

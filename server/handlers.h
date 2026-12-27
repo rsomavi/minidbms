@@ -38,5 +38,7 @@ void handler_trace_start(Server *srv, int client_fd);
 void handler_trace_stop (Server *srv, int client_fd);
 void handler_trace_clear(Server *srv, int client_fd);
 void handler_index_lookup(Server *srv, int client_fd, Request *req);
+void handler_drop_table(Server *srv, int client_fd, Request *req);
+void handler_btree_dump(Server *srv, int client_fd, Request *req);
 
 #endif

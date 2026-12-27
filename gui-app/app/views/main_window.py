@@ -18,6 +18,7 @@ from app.utils.paths import ensure_runtime_paths, results_dir_path
 from app.widgets.benchmark_charts_frame import BenchmarkChartsFrame
 from app.widgets.benchmark_frame import BenchmarkFrame
 from app.widgets.benchmark_sweep_frame import BenchmarkSweepFrame
+from app.widgets.btree_visualizer_frame import BTreeVisualizerFrame
 from app.widgets.cache_inspector_frame import CacheInspectorFrame
 from app.widgets.metrics_frame import MetricsFrame
 from app.widgets.query_editor_frame import QueryEditorFrame
@@ -100,6 +101,7 @@ class MainWindow(tk.Tk):
         self.create_benchmark_tab()
         self.create_sweep_analysis_tab()
         self.create_cache_inspector_tab()
+        self.create_btree_visualizer_tab()
         self.create_telemetry_tab()
         self.refresh_telemetry_history()
 
@@ -211,6 +213,24 @@ class MainWindow(tk.Tk):
 
         self.main_notebook.add(tab, text="Cache Inspector")
 
+    def create_btree_visualizer_tab(self):
+        tab = ttk.Frame(self.main_notebook, padding=10, style="Dashboard.TFrame")
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(0, weight=1)
+
+        self.btree_visualizer = BTreeVisualizerFrame(
+            tab,
+            get_query_service=lambda: self.query_service,
+            get_storage=lambda: self.query_service.adapter.storage,
+            is_server_available=lambda: self.server_service.is_available(
+                self.current_config.host,
+                self.current_config.port,
+            ),
+        )
+        self.btree_visualizer.grid(row=0, column=0, sticky="nsew")
+
+        self.main_notebook.add(tab, text="B+ Tree")
+
     def refresh_telemetry_history(self):
         self.telemetry_table.set_rows(self.controller.telemetry_history_rows())
 
@@ -233,6 +253,7 @@ class MainWindow(tk.Tk):
         self.query_service = QueryService(REPO_ROOT, config.host, config.port)
         self.server_frame.set_status(f"Running ({policy}, {frames} frames)")
         self.metrics_frame.update_metrics(QueryMetrics(), QueryMetrics())
+        self.btree_visualizer.refresh_tables()
         self.refresh_telemetry_history()
 
     def _on_stop_server(self):
@@ -242,6 +263,7 @@ class MainWindow(tk.Tk):
             messagebox.showerror("Server shutdown failed", str(exc))
             return
         self.server_frame.set_status("Stopped")
+        self.btree_visualizer.clear_visualization()
 
     def _on_run_query(self, query: str, record_trace: bool):
         if not self.server_service.is_available(self.current_config.host, self.current_config.port):
