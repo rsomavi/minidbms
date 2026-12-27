@@ -210,6 +210,40 @@ static void append_int_list(char *dest, size_t dest_size, const int *values, int
     }
 }
 
+// Pins the page that holds the current version of a row, following the
+// SLOT_REDIRECT chain left by updates that moved it. On success returns the
+// page and stores the final location; the caller must unpin it.
+// Returns NULL if the row does not exist (nothing stays pinned).
+static char *fetch_live_row(Server *srv, const char *table_name, int row_id,
+                            int *page_id_out, int *slot_id_out) {
+    for (int depth = 0; depth <= 64; depth++) {
+        int page_id = decode_rowid_page(row_id);
+        int slot_id = decode_rowid_slot(row_id);
+        if (page_id <= 0) return NULL;   // page 0 holds the schema
+
+        // Checked here because load_page reports out-of-bounds pages as errors
+        if (page_id >= get_num_pages(srv->data_dir, table_name)) return NULL;
+
+        char *page = bm_fetch_page(&srv->bm, table_name, page_id);
+        if (!page) return NULL;
+
+        PageHeader *header = (PageHeader *)page;
+        SlotEntry  *slot   = (SlotEntry *)(page + sizeof(PageHeader)) + slot_id;
+
+        if (slot_id < header->num_slots && slot->state == SLOT_NORMAL) {
+            *page_id_out = page_id;
+            *slot_id_out = slot_id;
+            return page;
+        }
+
+        int moved = slot_id < header->num_slots && slot->state == SLOT_REDIRECT;
+        if (moved) row_id = slot->offset;   // encoded as a RowID
+        bm_unpin_page(&srv->bm, table_name, page_id, 0);
+        if (!moved) return NULL;            // deleted or out of range
+    }
+    return NULL;  // chain too long
+}
+
 // ============================================================================
 // Internal helper: append metrics footer to response
 // ============================================================================
@@ -270,6 +304,9 @@ void handler_dispatch(Server *srv, int client_fd, Request *req) {
             break;
         case OP_INDEX_LOOKUP:
             handler_index_lookup(srv, client_fd, req);
+            break;
+        case OP_GET:
+            handler_get(srv, client_fd, req);
             break;
         case OP_DROP_TABLE:
             handler_drop_table(srv, client_fd, req);
@@ -933,20 +970,10 @@ void handler_update(Server *srv, int client_fd, Request *req) {
         return;
     }
 
-    int row_id  = atoi(req->args);
-    int page_id = decode_rowid_page(row_id);
-    int slot_id = decode_rowid_slot(row_id);
-
-    if (page_id <= 0) {
-        protocol_response_append(&rb, "OK\nUPDATED 0\n");
-        append_metrics(&rb, srv);
-        protocol_response_append(&rb, "END\n");
-        protocol_response_send(&rb, client_fd);
-        protocol_response_free(&rb);
-        return;
-    }
-
-    char *page = bm_fetch_page(&srv->bm, req->table_name, page_id);
+    int   page_id;
+    int   slot_id;
+    char *page = fetch_live_row(srv, req->table_name, atoi(req->args),
+                                &page_id, &slot_id);
     if (!page) {
         protocol_response_append(&rb, "OK\nUPDATED 0\n");
         append_metrics(&rb, srv);
@@ -956,69 +983,42 @@ void handler_update(Server *srv, int client_fd, Request *req) {
         return;
     }
 
-    PageHeader *header   = (PageHeader *)page;
-    SlotEntry  *slot_dir = (SlotEntry *)(page + sizeof(PageHeader));
+    SlotEntry *slot_dir   = (SlotEntry *)(page + sizeof(PageHeader));
+    int        new_row_id = encode_rowid(page_id, slot_id);
 
-    if (slot_id < 0 || slot_id >= header->num_slots) {
-        bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
-        protocol_response_append(&rb, "OK\nUPDATED 0\n");
-        append_metrics(&rb, srv);
-        protocol_response_append(&rb, "END\n");
-        protocol_response_send(&rb, client_fd);
-        protocol_response_free(&rb);
-        return;
+    // Does this update change the indexed primary key?
+    Schema       schema;
+    IndexHandle *index      = NULL;
+    int          old_key    = 0;
+    int          new_key    = 0;
+    int          key_change = 0;
+
+    if (schema_load(&schema, req->table_name, srv->data_dir) == 0 &&
+        schema_has_index(&schema)) {
+        int pk = schema_get_pk_column(&schema);
+
+        if (schema.columns[pk].type == TYPE_INT &&
+            extract_int_column_from_row(&schema, read_row(page, slot_id),
+                                        get_row_size(page, slot_id), pk, &old_key) == 0 &&
+            extract_int_column_from_row(&schema, req->payload, req->payload_size,
+                                        pk, &new_key) == 0) {
+            key_change = old_key != new_key;
+        }
     }
 
-    if (slot_dir[slot_id].state == SLOT_DELETED) {
-        bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
-        protocol_response_append(&rb, "OK\nUPDATED 0\n");
-        append_metrics(&rb, srv);
-        protocol_response_append(&rb, "END\n");
-        protocol_response_send(&rb, client_fd);
-        protocol_response_free(&rb);
-        return;
-    }
+    if (key_change) {
+        const char *error = NULL;
 
-    // Follow SLOT_REDIRECT chain to find the current live slot.
-    // SLOT_REDIRECT.offset encodes the target as encode_rowid(page_id, slot_id).
-    int depth = 0;
-    while (slot_dir[slot_id].state == SLOT_REDIRECT) {
-        if (++depth > 64) {
-            bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
-            protocol_response_append(&rb, "OK\nUPDATED 0\n");
-            append_metrics(&rb, srv);
-            protocol_response_append(&rb, "END\n");
-            protocol_response_send(&rb, client_fd);
-            protocol_response_free(&rb);
-            return;
+        index = get_or_open_index(srv, req->table_name, &schema);
+        if (!index) {
+            error = "ERR IO_ERROR failed to open index\n";
+        } else if (btree_search(index->fd, &index->meta, new_key) >= 0) {
+            error = "ERR DUPLICATE_KEY duplicate primary key\n";
         }
 
-        int target   = slot_dir[slot_id].offset;
-        int tgt_page = decode_rowid_page(target);
-        int tgt_slot = decode_rowid_slot(target);
-
-        if (tgt_page == page_id) {
-            slot_id = tgt_slot;
-        } else {
+        if (error) {
             bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
-            page_id  = tgt_page;
-            page     = bm_fetch_page(&srv->bm, req->table_name, page_id);
-            if (!page) {
-                protocol_response_append(&rb, "OK\nUPDATED 0\n");
-                append_metrics(&rb, srv);
-                protocol_response_append(&rb, "END\n");
-                protocol_response_send(&rb, client_fd);
-                protocol_response_free(&rb);
-                return;
-            }
-            header   = (PageHeader *)page;
-            slot_dir = (SlotEntry *)(page + sizeof(PageHeader));
-            slot_id  = tgt_slot;
-        }
-
-        if (slot_id < 0 || slot_id >= header->num_slots) {
-            bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
-            protocol_response_append(&rb, "OK\nUPDATED 0\n");
+            protocol_response_append(&rb, error);
             append_metrics(&rb, srv);
             protocol_response_append(&rb, "END\n");
             protocol_response_send(&rb, client_fd);
@@ -1050,14 +1050,15 @@ void handler_update(Server *srv, int client_fd, Request *req) {
 
         if (new_slot >= 0) {
             // Inserted on the same page
+            new_row_id = encode_rowid(page_id, new_slot);
             slot_dir[slot_id].state  = SLOT_REDIRECT;
-            slot_dir[slot_id].offset = encode_rowid(page_id, new_slot);
+            slot_dir[slot_id].offset = new_row_id;
             bm_unpin_page(&srv->bm, req->table_name, page_id, 1);
         } else {
             // No space on this page — insert via heap (may create a new page)
-            int new_row_id = heap_insert_bm(srv->data_dir, req->table_name,
-                                             req->payload, req->payload_size,
-                                             &srv->bm);
+            new_row_id = heap_insert_bm(srv->data_dir, req->table_name,
+                                        req->payload, req->payload_size,
+                                        &srv->bm);
             if (new_row_id < 0) {
                 bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
                 protocol_response_append(&rb, "ERR IO_ERROR failed to insert updated row\n");
@@ -1071,6 +1072,15 @@ void handler_update(Server *srv, int client_fd, Request *req) {
             slot_dir[slot_id].offset = new_row_id;
             bm_unpin_page(&srv->bm, req->table_name, page_id, 1);
         }
+    }
+
+    // An unchanged key needs no index work: its entry still leads to the row
+    // through the redirect chain.
+    if (key_change &&
+        (btree_delete(index->fd, &index->meta, old_key) != 0 ||
+         btree_insert(index->fd, &index->meta, new_key, new_row_id) != 0)) {
+        fprintf(stderr, "[server] index of '%s' not updated: key %d -> %d\n",
+                req->table_name, old_key, new_key);
     }
 
     protocol_response_append(&rb, "OK\nUPDATED 1\n");
@@ -1200,6 +1210,40 @@ void handler_index_lookup(Server *srv, int client_fd, Request *req) {
         snprintf(line, sizeof(line), "ROW_ID %d\n", row_id);
         protocol_response_append(&rb, line);
     }
+    append_metrics(&rb, srv);
+    protocol_response_append(&rb, "END\n");
+    protocol_response_send(&rb, client_fd);
+    protocol_response_free(&rb);
+}
+
+void handler_get(Server *srv, int client_fd, Request *req) {
+    ResponseBuf rb;
+    int page_id;
+    int slot_id;
+    protocol_response_init(&rb);
+
+    if (req->table_name[0] == '\0' || req->args[0] == '\0') {
+        protocol_response_append(&rb, "ERR INVALID_ARGS missing table or row id\n");
+    } else if (get_num_pages(srv->data_dir, req->table_name) == 0) {
+        protocol_response_append(&rb, "ERR TABLE_NOT_FOUND table does not exist\n");
+    } else {
+        char *page = fetch_live_row(srv, req->table_name, atoi(req->args),
+                                    &page_id, &slot_id);
+
+        protocol_response_append(&rb, "OK\n");
+        if (!page) {
+            protocol_response_append(&rb, "NOT_FOUND\n");
+        } else {
+            char line[48];
+            int  size = get_row_size(page, slot_id);
+
+            snprintf(line, sizeof(line), "%d %d\n", encode_rowid(page_id, slot_id), size);
+            protocol_response_append(&rb, line);
+            protocol_response_append_binary(&rb, read_row(page, slot_id), size);
+            bm_unpin_page(&srv->bm, req->table_name, page_id, 0);
+        }
+    }
+
     append_metrics(&rb, srv);
     protocol_response_append(&rb, "END\n");
     protocol_response_send(&rb, client_fd);

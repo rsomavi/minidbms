@@ -20,6 +20,7 @@ typedef enum {
     OP_TRACE_STOP,
     OP_TRACE_CLEAR,
     OP_INDEX_LOOKUP,
+    OP_GET,
     OP_DROP_TABLE,
     OP_BTREE_DUMP,
     OP_UNKNOWN

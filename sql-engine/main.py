@@ -13,8 +13,8 @@ import io
 def main():
     # Create parser, planner, storage, and executor
     parser = get_parser()
-    planner = QueryPlanner()
     storage = ServerStorage()
+    planner = QueryPlanner(schema_provider=storage.get_schema)
     executor = QueryExecutor(storage)
 
     # Print welcome message

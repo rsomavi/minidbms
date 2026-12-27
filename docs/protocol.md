@@ -266,8 +266,7 @@ GET <table_name> <row_id>\n
 **Response (found):**
 ```
 OK\n
-ROWS 1\n
-<row_size>\n
+<row_id> <row_size>\n
 <binary row data>
 METRICS hits=<n> misses=<n> evictions=<n> hit_rate=<f>\n
 END\n
@@ -276,7 +275,7 @@ END\n
 **Response (not found):**
 ```
 OK\n
-ROWS 0\n
+NOT_FOUND\n
 METRICS hits=<n> misses=<n> evictions=<n> hit_rate=<f>\n
 END\n
 ```
@@ -287,18 +286,19 @@ END\n
 
 **Notes:**
 - GET decodes the RowID to find the exact page and slot — O(1) lookup.
-- A ROWS 0 response is not an error — it means the row was not found.
+- It follows `SLOT_REDIRECT`, so a RowID stays valid after an UPDATE moves the row.
+  The returned `row_id` is the current location.
+- `NOT_FOUND` is not an error: the row was deleted or never existed.
 
 **Errors:**
 - `TABLE_NOT_FOUND` if the table does not exist.
-- `INVALID_ARGS` if row_id is not a valid integer.
+- `INVALID_ARGS` if the table name or row_id is missing.
 
 **Example:**
 ```
 → GET users 65537\n
 ← OK\n
-  ROWS 1\n
-  12\n
+  65537 12\n
   <12 bytes: row data>
   METRICS hits=1 misses=0 evictions=0 hit_rate=1.000\n
   END\n
@@ -778,3 +778,4 @@ Future versions may add:
 | v1.9 | 2026-05 | Add `BTREE_DUMP <table>` — returns the full B+ tree in BFS order |
 | v1.9 | 2026-05 | Add `DROP TABLE <table>` — removes table data, index and schema |
 | v1.10 | 2026-12 | `METRICS` adds `index_hits`, `index_misses` and `index_direct_reads` |
+| v1.11 | 2026-12 | Implement `GET`; `UPDATE` keeps the index in sync and rejects duplicate keys |

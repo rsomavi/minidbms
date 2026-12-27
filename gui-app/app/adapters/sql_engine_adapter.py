@@ -16,8 +16,8 @@ class SQLEngineAdapter:
         self._bootstrap_sql_engine()
 
         self.parser = self.get_parser()
-        self.planner = self.QueryPlanner()
         self.storage = self._build_tracking_storage(host=host, port=port)
+        self.planner = self.QueryPlanner(schema_provider=self.storage.get_schema)
         self.executor = self.QueryExecutor(self.storage)
 
     def _bootstrap_sql_engine(self) -> None:

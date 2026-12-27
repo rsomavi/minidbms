@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import random
 import shutil
 import socket
 import subprocess
@@ -44,9 +45,9 @@ class IndexLookupIntegrationTests(unittest.TestCase):
         self._stop_server()
         shutil.rmtree(self.data_dir, ignore_errors=True)
 
-    def _start_server(self, data_dir):
+    def _start_server(self, data_dir, frames=64, policy="lru"):
         proc = subprocess.Popen(
-            [str(SERVER_BIN), data_dir, "64", "lru"],
+            [str(SERVER_BIN), data_dir, str(frames), policy],
             cwd=SERVER_DIR,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -205,6 +206,115 @@ class IndexLookupIntegrationTests(unittest.TestCase):
 
         self.assertNotIsInstance(plan, IndexLookupPlan)
         self.assertEqual(rows, [{f"{self.table}.id": 10, f"{self.join_table}.total": 99}])
+
+    def references(self, query):
+        self.storage.reset_metrics()
+        rows = self.sql(query)
+        with self.storage._connect() as sock:
+            self.storage._send(sock, "PING")
+            metrics = self.storage._read_response(sock)["metrics"]
+        return rows, metrics["hits"] + metrics["misses"]
+
+    def test_select_where_id_reads_only_the_path_to_the_row(self):
+        self.create_users_table()
+        for i in range(1, 1501):
+            self.insert_user(i, f"user{i:04d}_abcdefghijklmno", 20)
+
+        rows, by_index = self.references(f"SELECT * FROM {self.table} WHERE id = 1500")
+        _, by_scan = self.references(f"SELECT * FROM {self.table} WHERE age = 20")
+
+        height = self.storage.btree_dump(self.table)["height"]
+        self.assertEqual(rows[0]["id"], 1500)
+        self.assertEqual(by_index, height + 1)  # tree levels + one data page
+        self.assertGreater(by_scan, by_index)
+
+    def test_row_moved_by_update_is_still_found(self):
+        self.create_users_table()
+        for i in range(1, 501):
+            self.insert_user(i, "a", 20)
+
+        for name in ("medium_name", "a_much_longer_name_than_before"):
+            self.sql(f"UPDATE {self.table} SET name = '{name}' WHERE id = 5")
+            rows = self.sql(f"SELECT * FROM {self.table} WHERE id = 5")
+            self.assertEqual(rows, [{"id": 5, "name": name, "age": 20}])
+
+    def test_update_of_primary_key_updates_the_index(self):
+        self.create_users_table()
+        self.insert_user(1, "ana", 30)
+        self.sql(f"UPDATE {self.table} SET id = 7 WHERE id = 1")
+
+        self.assertEqual(self.sql(f"SELECT * FROM {self.table} WHERE id = 1"), [])
+        self.assertEqual(self.sql(f"SELECT * FROM {self.table} WHERE id = 7"),
+                         [{"id": 7, "name": "ana", "age": 30}])
+        self.insert_user(1, "new", 31)  # the old key is free again
+
+    def test_update_to_existing_primary_key_is_rejected(self):
+        self.create_users_table()
+        self.insert_user(1, "ana", 30)
+        self.insert_user(2, "bea", 31)
+
+        with self.assertRaises(RuntimeError):
+            self.sql(f"UPDATE {self.table} SET id = 2 WHERE id = 1")
+        self.assertEqual(self.sql(f"SELECT * FROM {self.table} WHERE id = 1"),
+                         [{"id": 1, "name": "ana", "age": 30}])
+
+    def test_id_column_that_is_not_the_primary_key(self):
+        self.sql(f"CREATE TABLE {self.table} (id INT, code INT PRIMARY KEY)")
+        self.sql(f"INSERT INTO {self.table} VALUES (5, 100)")
+        self.sql(f"INSERT INTO {self.table} VALUES (9, 5)")
+
+        self.assertNotIsInstance(
+            self.plan(f"SELECT * FROM {self.table} WHERE id = 5"), IndexLookupPlan)
+        self.assertEqual(self.sql(f"SELECT * FROM {self.table} WHERE id = 5"),
+                         [{"id": 5, "code": 100}])
+        self.assertIsInstance(
+            self.plan(f"SELECT * FROM {self.table} WHERE code = 5"), IndexLookupPlan)
+
+    def test_get_missing_rows(self):
+        self.create_users_table()
+        self.insert_user(1, "ana", 30)
+        for row_id in (0, -1, 1, 65536 + 999, 99 * 65536):
+            self.assertIsNone(self.storage.get_row(self.table, row_id))
+
+    def test_random_operations_match_a_dict(self):
+        self._stop_server()
+        for frames, policy in ((2, "lru"), (3, "clock"), (4, "nocache"), (64, "lru")):
+            with self.subTest(frames=frames, policy=policy):
+                self.proc = self._start_server(self.data_dir, frames, policy)
+                self.table = f"r_{policy}_{frames}"
+                self.create_users_table()
+                rng = random.Random(1)
+                model = {}
+                for step in range(1500):
+                    key, name = rng.randrange(400), "x" * rng.randrange(1, 32)
+                    op = rng.choice(("insert", "insert", "update", "rekey", "delete"))
+                    if op == "insert" and key not in model:
+                        self.insert_user(key, name, step)
+                        model[key] = (name, step)
+                    elif op == "update" and key in model:
+                        self.sql(f"UPDATE {self.table} SET name = '{name}' WHERE id = {key}")
+                        model[key] = (name, model[key][1])
+                    elif op == "rekey" and key in model:
+                        new = rng.randrange(400)
+                        query = f"UPDATE {self.table} SET id = {new} WHERE id = {key}"
+                        if new in model and new != key:
+                            with self.assertRaises(RuntimeError):
+                                self.sql(query)
+                        else:
+                            self.sql(query)
+                            model[new] = model.pop(key)
+                    elif op == "delete" and key in model:
+                        self.sql(f"DELETE FROM {self.table} WHERE id = {key}")
+                        del model[key]
+
+                scanned = {r["id"]: (r["name"], r["age"])
+                           for r in self.sql(f"SELECT * FROM {self.table}")}
+                self.assertEqual(scanned, model)
+                for key in range(400):
+                    rows = self.sql(f"SELECT * FROM {self.table} WHERE id = {key}")
+                    found = [(r["name"], r["age"]) for r in rows]
+                    self.assertEqual(found, [model[key]] if key in model else [])
+                self._stop_server()
 
     def test_delete_then_select_where_id_returns_empty(self):
         self.create_users_table()

@@ -244,17 +244,18 @@ class QueryPlanner:
         return plan
 
     def _get_pk_column(self, table_name):
-        if self.schema_provider is not None:
-            try:
-                schema = self.schema_provider(table_name)
-            except Exception:
-                schema = None
-            if schema:
-                for column in schema:
-                    if column.get("pk"):
-                        return column.get("name")
-        return "id"
-    
+        """Name of the primary key column, or None if unknown (use a full scan)."""
+        if self.schema_provider is None:
+            return None
+        try:
+            schema = self.schema_provider(table_name)
+        except Exception:
+            return None
+        for column in schema or []:
+            if column.get("pk"):
+                return column.get("name")
+        return None
+
     def _plan_count(self, count_node: CountQuery):
         """
         Convert a CountQuery AST into a CountPlan.

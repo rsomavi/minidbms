@@ -82,18 +82,10 @@ class ServerStorage:
         finally:
             sock.close()
 
-        if resp["status"] == "OK":
-            if resp["rows"]:
-                return resp["rows"][0]
-            if "NOT_FOUND" in resp["lines"]:
-                return None
-            return None
+        if resp["status"] == "ERR":
+            raise RuntimeError(f"GET {table_name} failed: {resp.get('err_line', '')}")
 
-        # Backward-compatibility fallback for servers that do not expose GET.
-        for row, current_row_id in self._fetch_rows_with_ids(table_name, columns):
-            if current_row_id == row_id:
-                return row
-        return None
+        return resp["rows"][0] if resp["rows"] else None
 
     def btree_dump(self, table_name: str) -> dict:
         """
@@ -180,6 +172,10 @@ class ServerStorage:
     # =========================================================================
     # Schema — SCHEMA <table_name>
     # =========================================================================
+
+    def get_schema(self, table_name: str) -> list:
+        """Column definitions of a table. Used by the planner to find the key."""
+        return self._fetch_schema(table_name)
 
     def _fetch_schema(self, table_name: str) -> list:
         """

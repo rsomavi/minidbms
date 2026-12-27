@@ -127,6 +127,12 @@ int protocol_read_request(int client_fd, Request *req) {
 
         sscanf(line + 13, "%63s %1023s", req->table_name, req->args);
         return 0;
+    } else if (strncmp(line, "GET ", 4) == 0) { // GET <table_name> <row_id>
+        req->op = OP_GET;
+        req->table_name[0] = '\0';
+        req->args[0] = '\0';
+        sscanf(line + 4, "%63s %1023s", req->table_name, req->args);
+        return 0;
     } else if (strncmp(line, "DROP TABLE ", 11) == 0) {
         req->op = OP_DROP_TABLE;
         req->table_name[0] = '\0';
