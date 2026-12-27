@@ -6,6 +6,7 @@ STORAGE = ../storage-engine
 DATA_DIR ?= ../data
 NUM_FRAMES ?= 64
 POLICY ?= lru
+INDEX_IO ?= buffered
 
 # All storage engine object files needed
 STORAGE_OBJS = \
@@ -36,6 +37,9 @@ all: minidbms-server
 minidbms-server: $(SERVER_OBJS) $(STORAGE_OBJS)
 	$(CC) $(CFLAGS) -o minidbms-server $(SERVER_OBJS) $(STORAGE_OBJS)
 	@echo "Built: minidbms-server"
+
+# Rebuild everything when any header changes: struct layouts are shared.
+$(SERVER_OBJS) $(STORAGE_OBJS): $(wildcard *.h) $(wildcard $(STORAGE)/*.h)
 
 # ============================================================================
 # Server objects
@@ -97,6 +101,6 @@ clean:
 
 run: minidbms-server
 	mkdir -p $(DATA_DIR)
-	./minidbms-server $(DATA_DIR) $(NUM_FRAMES) $(POLICY)
+	./minidbms-server $(DATA_DIR) $(NUM_FRAMES) $(POLICY) $(INDEX_IO)
 
 .PHONY: all clean run

@@ -104,7 +104,7 @@ static EvictionPolicy *create_policy(const char *name, int num_frames,
 // ============================================================================
 
 int server_init(Server *srv, const char *data_dir,
-                int num_frames, EvictionPolicy *policy) {
+                int num_frames, EvictionPolicy *policy, int index_buffered) {
     if (!srv || !data_dir || !policy) return -1;
 
     // Initialize buffer manager
@@ -118,6 +118,7 @@ int server_init(Server *srv, const char *data_dir,
     srv->running   = 0;
     srv->client_fd = -1;
     index_manager_init(&srv->im, data_dir);
+    index_manager_set_buffer(&srv->im, &srv->bm, index_buffered);
 
     // Allocate trace buffer and link it into the buffer manager
     srv->trace = malloc(sizeof(Trace));
@@ -262,10 +263,18 @@ int main(int argc, char *argv[]) {
     const char *data_dir  = "../data";
     int         num_frames = 64;
     const char *policy_name = "lru";
+    const char *index_io    = "buffered";
 
     if (argc >= 2) data_dir   = argv[1];
     if (argc >= 3) num_frames = atoi(argv[2]);
     if (argc >= 4) policy_name = argv[3];
+    if (argc >= 5) index_io    = argv[4];
+
+    if (strcmp(index_io, "buffered") != 0 && strcmp(index_io, "direct") != 0) {
+        fprintf(stderr, "[server] unknown index mode '%s' (supported: buffered, direct)\n",
+                index_io);
+        return 1;
+    }
 
     // Ignore SIGPIPE — don't crash when client disconnects mid-write
     signal(SIGPIPE, SIG_IGN);
@@ -283,12 +292,14 @@ int main(int argc, char *argv[]) {
 
     Server srv;
     g_srv = &srv;
-    if (server_init(&srv, data_dir, num_frames, policy) != 0) {
+    if (server_init(&srv, data_dir, num_frames, policy,
+                    strcmp(index_io, "buffered") == 0) != 0) {
         fprintf(stderr, "[server] init failed\n");
         return 1;
     }
 
     printf("[server] eviction policy: %s\n", policy_name);
+    printf("[server] index pages: %s\n", index_io);
     server_run(&srv);
     server_destroy(&srv);
     return 0;

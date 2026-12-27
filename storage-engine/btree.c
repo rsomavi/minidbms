@@ -9,6 +9,63 @@
 
 #define BTREE_KEY_TYPE_INT 0
 
+// ============================================================================
+// Page access: through the buffer pool when attached, direct otherwise
+// ============================================================================
+
+#define BTREE_MAX_ATTACHED 64
+
+typedef struct {
+    BufferManager *bm;                       // NULL when the entry is free
+    int            fd;
+    int            buffered;
+    char           name[MAX_TABLE_NAME_LEN]; // "<table>.idx"
+} BTreeAttachment;
+
+static BTreeAttachment attached[BTREE_MAX_ATTACHED];
+
+static BTreeAttachment *btree_find_attachment(int fd) {
+    for (int i = 0; i < BTREE_MAX_ATTACHED; i++) {
+        if (attached[i].bm && attached[i].fd == fd) {
+            return &attached[i];
+        }
+    }
+    return NULL;
+}
+
+void btree_detach(int fd) {
+    BTreeAttachment *a = btree_find_attachment(fd);
+    if (a) {
+        a->bm = NULL;
+    }
+}
+
+int btree_attach(int fd, BufferManager *bm, const char *table_name, int buffered) {
+    char name[MAX_TABLE_NAME_LEN];
+    int written;
+
+    if (fd < 0 || !bm || !table_name) {
+        return -1;
+    }
+
+    written = snprintf(name, sizeof(name), "%s%s", table_name, INDEX_SUFFIX);
+    if (written < 0 || (size_t)written >= sizeof(name)) {
+        return -1;
+    }
+
+    btree_detach(fd);
+    for (int i = 0; i < BTREE_MAX_ATTACHED; i++) {
+        if (!attached[i].bm) {
+            attached[i].bm = bm;
+            attached[i].fd = fd;
+            attached[i].buffered = buffered;
+            strcpy(attached[i].name, name);
+            return 0;
+        }
+    }
+    return -1;
+}
+
 static void leaf_insert_sorted(BTreeNode *leaf, int key, int row_id) {
     int index;
 
@@ -54,7 +111,7 @@ static int btree_page_offset(int page_id, off_t *offset) {
     return 0;
 }
 
-static int btree_write_page(int fd, int page_id, const char *buffer) {
+static int btree_write_page_direct(int fd, int page_id, const char *buffer) {
     off_t offset;
     ssize_t bytes_written;
 
@@ -70,7 +127,7 @@ static int btree_write_page(int fd, int page_id, const char *buffer) {
     return 0;
 }
 
-static int btree_read_page(int fd, int page_id, char *buffer) {
+static int btree_read_page_direct(int fd, int page_id, char *buffer) {
     off_t offset;
     ssize_t bytes_read;
 
@@ -84,6 +141,50 @@ static int btree_read_page(int fd, int page_id, char *buffer) {
     }
 
     return 0;
+}
+
+static int btree_read_page(int fd, int page_id, char *buffer) {
+    BTreeAttachment *a = btree_find_attachment(fd);
+    char *frame;
+
+    if (!a || !a->buffered) {
+        if (a) {
+            a->bm->index_direct_reads++;
+        }
+        return btree_read_page_direct(fd, page_id, buffer);
+    }
+
+    if (page_id < 0 || !buffer) {
+        return -1;
+    }
+
+    frame = bm_fetch_page(a->bm, a->name, page_id);
+    if (!frame) {
+        return -1;
+    }
+    memcpy(buffer, frame, PAGE_SIZE);
+    return bm_unpin_page(a->bm, a->name, page_id, 0);
+}
+
+// The page must already exist in the file (see btree_alloc_page).
+static int btree_write_page(int fd, int page_id, const char *buffer) {
+    BTreeAttachment *a = btree_find_attachment(fd);
+    char *frame;
+
+    if (!a || !a->buffered) {
+        return btree_write_page_direct(fd, page_id, buffer);
+    }
+
+    if (page_id < 0 || !buffer) {
+        return -1;
+    }
+
+    frame = bm_fetch_page(a->bm, a->name, page_id);
+    if (!frame) {
+        return -1;
+    }
+    memcpy(frame, buffer, PAGE_SIZE);
+    return bm_unpin_page(a->bm, a->name, page_id, 1);  // dirty
 }
 
 static int btree_build_path(char *path, size_t path_size, const char *data_dir, const char *table_name) {
@@ -215,7 +316,8 @@ int btree_alloc_page(int fd, BTreeMeta *meta) {
     meta->next_free_page++;
 
     memset(buffer, 0, sizeof(buffer));
-    if (btree_write_page(fd, page_id, buffer) != 0) {
+    // Extend the file directly so the buffer pool can load the new page.
+    if (btree_write_page_direct(fd, page_id, buffer) != 0) {
         meta->next_free_page--;
         return -1;
     }

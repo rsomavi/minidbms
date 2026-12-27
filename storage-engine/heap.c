@@ -343,6 +343,7 @@ int heap_delete_row_bm(const char *data_dir, const char *table_name,
     SlotEntry *slot_dir;
     int row_size;
     char *row;
+    char row_copy[PAGE_SIZE];
 
     if (!data_dir || !table_name || !bm || row_id < 0) {
         return -1;
@@ -380,9 +381,11 @@ int heap_delete_row_bm(const char *data_dir, const char *table_name,
         return -1;
     }
 
-    heap_try_index_delete(table_name, schema, row, row_size, im);
+    // Release the data page first: the index may need its frame.
+    memcpy(row_copy, row, row_size);
     delete_row(page, slot_id);
     bm_unpin_page(bm, table_name, page_id, 1);  // dirty
+    heap_try_index_delete(table_name, schema, row_copy, row_size, im);
     return 0;
 }
 

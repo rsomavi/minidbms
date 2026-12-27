@@ -21,7 +21,8 @@ TESTS = test_disk \
         test_page_table \
         test_eviction_policy \
         test_buffer_manager \
-        test_btree
+        test_btree \
+        test_index_buffer
 
 all: $(TESTS)
 
@@ -57,6 +58,9 @@ test_eviction_policy: test_eviction_policy.c $(SRC)/eviction_policy.c \
 test_buffer_manager: test_buffer_manager.c $(ALL_SRCS)
 	$(CC) $(CFLAGS) -o $@ $^
 
+test_index_buffer: test_index_buffer.c $(ALL_SRCS)
+	$(CC) $(CFLAGS) -o $@ $^
+
 test_btree: test_btree.c $(ALL_SRCS)
 	$(CC) $(CFLAGS) -o $@ $^
 
@@ -72,6 +76,7 @@ run: all
 	@echo "\n=== test_eviction_policy ===" && ./test_eviction_policy
 	@echo "\n=== test_buffer_manager ===" && ./test_buffer_manager
 	@echo "\n=== test_btree ===" && ./test_btree
+	@echo "\n=== test_index_buffer ===" && ./test_index_buffer
 
 clean:
 	rm -f $(TESTS)

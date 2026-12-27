@@ -65,7 +65,7 @@ int  bp_find_frame(BufferPool *pool, const char *table_name, int page_id);
 int  bp_find_free_frame(BufferPool *pool);
 
 // Loads data (PAGE_SIZE bytes) into the given frame.
-// Sets state=OCCUPIED, pin_count=1, dirty=0, ref_bit=1.
+// Sets state=PINNED, pin_count=1, dirty=0, ref_bit=1.
 // Increments misses. Returns 0 or -1.
 int  bp_load_frame(BufferPool *pool, int frame_id,
                    const char *table_name, int page_id,

@@ -2,6 +2,7 @@
 #define BTREE_H
 
 #include "page.h"
+#include "buffer_manager.h"
 
 #define BTREE_ORDER 100
 #define BTREE_MAX_HEIGHT 32
@@ -25,6 +26,14 @@ typedef struct {
     int key_type;
     int next_free_page;
 } BTreeMeta;
+
+// Links an open index file to the buffer manager.
+//   buffered=1: pages go through the buffer pool as "<table>.idx"
+//   buffered=0: pages are read and written directly; reads are only counted
+// A file that was never attached is accessed directly and not counted.
+// Returns 0 on success, -1 if there is no room or the name is too long.
+int btree_attach(int fd, BufferManager *bm, const char *table_name, int buffered);
+void btree_detach(int fd);
 
 int btree_open(const char *data_dir, const char *table_name);
 int btree_read_meta(int fd, BTreeMeta *meta);

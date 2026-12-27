@@ -19,6 +19,9 @@ int bm_init(BufferManager *bm, int num_frames,
     strncpy(bm->data_dir, data_dir, 255);
     bm->data_dir[255] = '\0';
     bm->trace  = NULL;
+    bm->index_hits         = 0;
+    bm->index_misses       = 0;
+    bm->index_direct_reads = 0;
 
     return 0;
 }
@@ -60,6 +63,7 @@ static int bm_get_frame(BufferManager *bm,
     if (frame_id >= 0) {
         // HIT: page already in pool
         bp_pin_frame(&bm->pool, frame_id);
+        if (is_index_name(table_name)) bm->index_hits++;
         POLICY_ON_PIN(bm->policy, frame_id);
         POLICY_ADVANCE(bm->policy);
         trace_record_full(bm->trace, bm->pool.access_clock,
@@ -95,6 +99,7 @@ static int bm_get_frame(BufferManager *bm,
         return -1;
 
     bp_load_frame(&bm->pool, frame_id, table_name, page_id, page_buf);
+    if (is_index_name(table_name)) bm->index_misses++;
 
     // Step 4: register in page table
     pt_insert(&bm->pt, table_name, page_id, frame_id);
@@ -158,9 +163,17 @@ double bm_get_hit_rate(BufferManager *bm) {
     return (double)bm->pool.hits / (double)total;
 }
 
+long long bm_get_disk_reads(BufferManager *bm) {
+    if (!bm) return 0;
+    return bm->pool.misses + bm->index_direct_reads;
+}
+
 void bm_reset_metrics(BufferManager *bm) {
     if (!bm) return;
     bp_reset_metrics(&bm->pool);
+    bm->index_hits         = 0;
+    bm->index_misses       = 0;
+    bm->index_direct_reads = 0;
 }
 
 // ============================================================================

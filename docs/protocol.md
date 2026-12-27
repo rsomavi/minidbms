@@ -55,6 +55,12 @@ METRICS hits=<n> misses=<n> evictions=<n> hit_rate=<f>\n
 END\n                                   ← end of response marker
 ```
 
+Since v1.10 the line also ends with the index share of those numbers:
+`index_hits=<n> index_misses=<n> index_direct_reads=<n>`. `hits` and `misses`
+already include index pages. `index_direct_reads` counts index pages read
+without the buffer pool (server started in `direct` mode), so physical reads
+are always `misses + index_direct_reads`. The examples below omit these fields.
+
 For responses that return rows, each row is preceded by its byte size.
 The client reads rows until it encounters the `METRICS` line:
 
@@ -771,3 +777,4 @@ Future versions may add:
 | v1.8 | 2026-05 | Add `INDEX_LOOKUP <table> <key>` — returns `ROW_ID <row_id>` or `NOT_FOUND` for indexed primary-key lookups |
 | v1.9 | 2026-05 | Add `BTREE_DUMP <table>` — returns the full B+ tree in BFS order |
 | v1.9 | 2026-05 | Add `DROP TABLE <table>` — removes table data, index and schema |
+| v1.10 | 2026-12 | `METRICS` adds `index_hits`, `index_misses` and `index_direct_reads` |

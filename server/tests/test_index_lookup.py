@@ -214,6 +214,25 @@ def test_insert_after_delete_same_pk_succeeds():
           "INDEX_LOOKUP finds reinserted key after DELETE")
 
 
+def test_drop_table_forgets_index():
+    create = "CREATE dropped id:INT:4:0:1 name:VARCHAR:32:1:0"
+    send_text_command(create)
+    for key in range(1, 301):
+        send_insert("dropped", serialize_row(key, "old"))
+
+    resp = send_text_command("DROP TABLE dropped")
+    check(resp["status"] == "OK", "DROP TABLE returns OK")
+
+    send_text_command(create)
+    resp = send_text_command("INDEX_LOOKUP dropped 200")
+    check("NOT_FOUND" in resp["lines"], "recreated table does not see old index entries")
+
+    row_id = parse_row_id(send_insert("dropped", serialize_row(200, "new")))
+    resp = send_text_command("INDEX_LOOKUP dropped 200")
+    check(row_id is not None and parse_row_id(resp) == row_id,
+          "recreated table indexes new rows")
+
+
 def main():
     print("=== TEST INDEX_LOOKUP ===")
     build_server()
@@ -227,6 +246,7 @@ def main():
         test_lookup_multiple_rows()
         test_delete_then_lookup_not_found()
         test_insert_after_delete_same_pk_succeeds()
+        test_drop_table_forgets_index()
     finally:
         stop_server(proc, data_dir)
 

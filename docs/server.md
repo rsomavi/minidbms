@@ -19,6 +19,7 @@ cd server/
 make          # builds minidbms-server
 make run      # builds and runs with ../data, 64 frames, LRU policy
 make run POLICY=clock
+make run INDEX_IO=direct   # index pages bypass the buffer pool (default: buffered)
 make clean    # removes all .o files and the binary
 ```
 

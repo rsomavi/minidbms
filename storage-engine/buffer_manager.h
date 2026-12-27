@@ -23,6 +23,10 @@ typedef struct {
     EvictionPolicy *policy;
     char            data_dir[256];
     Trace          *trace;   // borrowed pointer — NULL when not recording
+    // Index share of the metrics. hits/misses in pool include index pages.
+    long long       index_hits;
+    long long       index_misses;
+    long long       index_direct_reads;  // index reads that bypass the pool
 } BufferManager;
 
 // ============================================================================
@@ -76,6 +80,9 @@ long long bm_get_evictions(BufferManager *bm);
 // Returns the hit rate as a value between 0.0 and 1.0.
 // Returns 0.0 if no accesses have been made yet.
 double bm_get_hit_rate(BufferManager *bm);
+
+// Physical page reads (data + index), whether or not the index uses the pool.
+long long bm_get_disk_reads(BufferManager *bm);
 
 // Resets all metric counters to 0.
 void bm_reset_metrics(BufferManager *bm);

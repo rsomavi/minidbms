@@ -31,6 +31,14 @@ void index_manager_init(IndexManager *im, const char *data_dir) {
     }
 }
 
+void index_manager_set_buffer(IndexManager *im, BufferManager *bm, int buffered) {
+    if (!im) {
+        return;
+    }
+    im->bm = bm;
+    im->buffered = buffered;
+}
+
 IndexHandle *index_manager_get(IndexManager *im, const char *table_name) {
     if (!im || !table_name) {
         return NULL;
@@ -76,10 +84,17 @@ int index_manager_open(IndexManager *im, const char *table_name) {
         return -1;
     }
 
+    if (im->bm && btree_attach(fd, im->bm, table_name, im->buffered) != 0) {
+        fprintf(stderr, "[index] cannot attach index of '%s' to the buffer manager\n", table_name);
+        close(fd);
+        return -1;
+    }
+
     handle = &im->handles[im->n_handles];
     memset(handle, 0, sizeof(*handle));
 
     if (btree_read_meta(fd, &handle->meta) != 0) {
+        btree_detach(fd);
         close(fd);
         return -1;
     }
@@ -99,6 +114,7 @@ void index_manager_close_all(IndexManager *im) {
 
     for (int i = 0; i < im->n_handles; i++) {
         if (im->handles[i].fd >= 0) {
+            btree_detach(im->handles[i].fd);
             close(im->handles[i].fd);
             im->handles[i].fd = -1;
         }

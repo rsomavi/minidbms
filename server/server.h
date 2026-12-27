@@ -35,9 +35,10 @@ typedef struct {
 
 // Initialize the server: create socket, bind to port, init buffer manager.
 // policy: eviction policy to use (server takes ownership)
+// index_buffered: 1 = index pages share the buffer pool, 0 = direct disk access
 // Returns 0 on success, -1 on error.
 int server_init(Server *srv, const char *data_dir,
-                int num_frames, EvictionPolicy *policy);
+                int num_frames, EvictionPolicy *policy, int index_buffered);
 
 // Start the main accept loop. Blocks until server_stop() is called.
 void server_run(Server *srv);

@@ -342,6 +342,26 @@ static int test_eviction_when_pool_full(void) {
     return 1;
 }
 
+static int test_eviction_skips_page_pinned_on_load(void) {
+    write_test_page("t", 1, 0x11);
+    write_test_page("t", 2, 0x22);
+    write_test_page("t", 3, 0x33);
+    BufferManager *bm = make_bm_nocache(2);
+
+    char *p1 = bm_fetch_page(bm, "t", 1);  // loaded and still in use
+
+    bm_fetch_page(bm, "t", 2);
+    bm_unpin_page(bm, "t", 2, 0);
+    ASSERT(bm_fetch_page(bm, "t", 3) != NULL, "page 3 takes the unpinned frame");
+
+    char e1[PAGE_SIZE]; memset(e1, 0x11, PAGE_SIZE);
+    ASSERT_MEM(e1, p1, PAGE_SIZE, "pinned page keeps its content");
+    ASSERT(bm_fetch_page(bm, "t", 2) == NULL, "no victim when all are pinned");
+
+    destroy_bm(bm);
+    return 1;
+}
+
 static int test_eviction_dirty_page_written_to_disk(void) {
     write_test_page("t", 1, 0x11);
     write_test_page("t", 2, 0x22);
@@ -695,6 +715,7 @@ int main(void) {
 
     printf("\n-- Block 4: eviction --\n");
     RUN_TEST(test_eviction_when_pool_full);
+    RUN_TEST(test_eviction_skips_page_pinned_on_load);
     RUN_TEST(test_eviction_dirty_page_written_to_disk);
     RUN_TEST(test_eviction_page_table_updated);
     RUN_TEST(test_fetch_evicted_page_reloads_from_disk);

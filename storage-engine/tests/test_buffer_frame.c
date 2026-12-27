@@ -330,7 +330,7 @@ static int test_load_frame_basic(void) {
     ASSERT_INT(0, bp_load_frame(p, 0, "users", 3, data),
                "bp_load_frame returns 0");
     BufferFrame *f = &p->frames[0];
-    ASSERT(f->state == FRAME_OCCUPIED, "state is OCCUPIED after load");
+    ASSERT(f->state == FRAME_PINNED, "state is PINNED after load");
     ASSERT_INT(1, f->pin_count, "pin_count is 1 after load");
     ASSERT_INT(0, f->dirty,     "dirty is 0 after load");
     ASSERT_INT(1, f->ref_bit,   "ref_bit is 1 after load");
@@ -436,7 +436,7 @@ static int test_pin_frame_basic(void) {
     BufferPool *p = make_pool(4);
     char data[PAGE_SIZE]; fill_page(data, 0x55);
     bp_load_frame(p, 0, "t", 1, data);
-    // After load: pin_count=1, state=OCCUPIED. Pin again -> pin_count=2, PINNED
+    // After load: pin_count=1, state=PINNED. Pin again -> pin_count=2, PINNED
     ASSERT_INT(0, bp_pin_frame(p, 0), "bp_pin_frame returns 0");
     ASSERT_INT(2, p->frames[0].pin_count, "pin_count == 2 after second pin");
     ASSERT(p->frames[0].state == FRAME_PINNED, "state is PINNED after pin");
@@ -712,8 +712,8 @@ static int test_count_states_after_load(void) {
     char data[PAGE_SIZE]; fill_page(data, 0x11);
     bp_load_frame(p, 0, "t", 1, data);
     ASSERT_INT(3, bp_count_free(p),     "count_free == 3 after one load");
-    ASSERT_INT(1, bp_count_occupied(p), "count_occupied == 1 after one load");
-    ASSERT_INT(0, bp_count_pinned(p),   "count_pinned == 0 after one load");
+    ASSERT_INT(0, bp_count_occupied(p), "count_occupied == 0 after one load");
+    ASSERT_INT(1, bp_count_pinned(p),   "count_pinned == 1 after one load");
     free(p);
     return 1;
 }
@@ -821,7 +821,7 @@ static int test_stress_fill_and_evict_all(void) {
     for (int i = 0; i < 16; i++)
         bp_load_frame(p, i, "t", i+1, data);
     ASSERT_INT(0,  bp_count_free(p),     "0 free frames when pool full");
-    ASSERT_INT(16, bp_count_occupied(p), "16 occupied when all loaded");
+    ASSERT_INT(16, bp_count_pinned(p),   "16 pinned when all loaded");
     for (int i = 0; i < 16; i++) {
         bp_unpin_frame(p, i, 0);
         bp_evict_frame(p, i);

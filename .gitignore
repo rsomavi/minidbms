@@ -4,6 +4,7 @@
 server/minidbms-server
 storage-engine/migrate
 storage-engine/tests/test_*
+!storage-engine/tests/test_*.c
 
 # Python
 __pycache__/
@@ -12,7 +13,9 @@ sql-engine/parsetab.py
 sql-engine/parser.out
 
 # Datos
-data/*.dbgui-app/results/
+data/*.idx
+gui-app/results/
 data/*.db
 data/opt_trace.txt
 storage-engine/disk
+experiments/index_buffer

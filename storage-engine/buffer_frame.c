@@ -84,7 +84,7 @@ int bp_load_frame(BufferPool *pool, int frame_id,
     f->table_name[MAX_TABLE_NAME_LEN - 1] = '\0';
 
     f->page_id     = page_id;
-    f->state       = FRAME_OCCUPIED;
+    f->state       = FRAME_PINNED;   // pin_count is 1: the caller is using it
     f->pin_count   = 1;
     f->dirty       = 0;
     f->ref_bit     = 1;

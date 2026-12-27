@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "disk.h"
 
 #define MAX_LINE 1024
@@ -8,9 +9,22 @@
 // Disk I/O Functions
 // ============================================================================
 
+int is_index_name(const char *name) {
+    size_t len    = strlen(name);
+    size_t suffix = strlen(INDEX_SUFFIX);
+    return len > suffix && strcmp(name + len - suffix, INDEX_SUFFIX) == 0;
+}
+
+// "users" -> <data_dir>/users.db, "users.idx" -> <data_dir>/users.idx
+static void page_file_path(char *path, size_t size,
+                           const char *data_dir, const char *name) {
+    snprintf(path, size, "%s/%s%s", data_dir, name,
+             is_index_name(name) ? "" : ".db");
+}
+
 int read_page(const char *data_dir, const char *table, int page_id) {
-    char filename[256];
-    sprintf(filename, "%s/%s.db", data_dir, table);
+    char filename[512];
+    page_file_path(filename, sizeof(filename), data_dir, table);
     
     FILE *file = fopen(filename, "rb");
     
@@ -38,8 +52,8 @@ int read_page(const char *data_dir, const char *table, int page_id) {
 }
 
 int write_page(const char *data_dir, const char *table, int page_id, char *page) {
-    char filename[256];
-    sprintf(filename, "%s/%s.db", data_dir, table);
+    char filename[512];
+    page_file_path(filename, sizeof(filename), data_dir, table);
     
     // Open in read+binary mode, create if doesn't exist
     FILE *file = fopen(filename, "rb+");
@@ -68,8 +82,8 @@ int write_page(const char *data_dir, const char *table, int page_id, char *page)
 }
 
 int load_page(const char *data_dir, const char *table, int page_id, char *page) {
-    char filename[256];
-    sprintf(filename, "%s/%s.db", data_dir, table);
+    char filename[512];
+    page_file_path(filename, sizeof(filename), data_dir, table);
     
     FILE *file = fopen(filename, "rb");
     if (!file) {
@@ -103,8 +117,8 @@ int load_page(const char *data_dir, const char *table, int page_id, char *page) 
 }
 
 int get_num_pages(const char *data_dir, const char *table) {
-    char filename[256];
-    sprintf(filename, "%s/%s.db", data_dir, table);
+    char filename[512];
+    page_file_path(filename, sizeof(filename), data_dir, table);
     
     FILE *file = fopen(filename, "rb");
     if (!file) {

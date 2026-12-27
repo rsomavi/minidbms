@@ -117,6 +117,7 @@ static void close_index_handle(IndexManager *im, const char *table_name) {
         }
 
         if (im->handles[i].fd >= 0) {
+            btree_detach(im->handles[i].fd);
             close(im->handles[i].fd);
         }
 
@@ -216,11 +217,15 @@ static void append_int_list(char *dest, size_t dest_size, const int *values, int
 static void append_metrics(ResponseBuf *rb, Server *srv) {
     char metrics[256];
     snprintf(metrics, sizeof(metrics),
-             "METRICS hits=%lld misses=%lld evictions=%lld hit_rate=%.3f\n",
+             "METRICS hits=%lld misses=%lld evictions=%lld hit_rate=%.3f "
+             "index_hits=%lld index_misses=%lld index_direct_reads=%lld\n",
              bm_get_hits(&srv->bm),
              bm_get_misses(&srv->bm),
              bm_get_evictions(&srv->bm),
-             bm_get_hit_rate(&srv->bm));
+             bm_get_hit_rate(&srv->bm),
+             srv->bm.index_hits,
+             srv->bm.index_misses,
+             srv->bm.index_direct_reads);
     protocol_response_append(rb, metrics);
 }
 
@@ -1230,8 +1235,13 @@ void handler_drop_table(Server *srv, int client_fd, Request *req) {
     build_table_path(idx_path, sizeof(idx_path), srv->data_dir, req->table_name, ".idx");
     build_table_path(schema_path, sizeof(schema_path), srv->data_dir, req->table_name, ".schema");
 
+    // Forget cached index pages too, or they would be flushed to a new file later.
+    char idx_name[MAX_TABLE_NAME + sizeof(INDEX_SUFFIX)];
+    snprintf(idx_name, sizeof(idx_name), "%s%s", req->table_name, INDEX_SUFFIX);
+
     close_index_handle(&srv->im, req->table_name);
     discard_buffered_table_pages(&srv->bm, req->table_name);
+    discard_buffered_table_pages(&srv->bm, idx_name);
 
     db_removed = remove(db_path);
     remove(idx_path);
