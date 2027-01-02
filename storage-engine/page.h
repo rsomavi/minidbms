@@ -16,10 +16,11 @@
 
 #define SLOT_NORMAL   0   // slot holds a live row
 #define SLOT_DELETED  1   // row deleted; slot may be reused
-#define SLOT_REDIRECT 2   // offset is the target slot (HOT chain, not yet implemented)
+#define SLOT_REDIRECT 2   // row moved; offset holds the RowID of its new slot
 
 typedef struct {
-    int     offset;  // byte offset within page where row data starts (NORMAL/REDIRECT)
+    int     offset;  // NORMAL: byte offset of the row within the page
+                     // REDIRECT: RowID (page and slot) of the new location
     uint8_t state;   // SLOT_NORMAL, SLOT_DELETED, or SLOT_REDIRECT
 } SlotEntry;
 
