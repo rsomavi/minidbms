@@ -8,8 +8,8 @@
 
 #include "../index_manager.h"
 
-#define N_KEYS 20000  // large enough for internal nodes to split
-#define N_OPS  60000
+#define N_KEYS 120000  // large enough for internal nodes to split
+#define N_OPS  300000
 
 static int  passed = 0;
 static int  failed = 0;

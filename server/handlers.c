@@ -1382,10 +1382,11 @@ void handler_btree_dump(Server *srv, int client_fd, Request *req) {
 
         for (int i = 0; i < tail; i++) {
             BTreeNode node;
-            char keys[1024];
-            char children[1024];
-            char row_ids[1024];
-            char node_line[4096];
+            // Each number takes at most 12 characters, including the comma
+            char keys[(BTREE_ORDER + 1) * 12 + 4];
+            char children[sizeof(keys)];
+            char row_ids[sizeof(keys)];
+            char node_line[3 * sizeof(keys) + 256];
 
             if (btree_read_node(handle->fd, queue[i], &node) != 0) {
                 continue;

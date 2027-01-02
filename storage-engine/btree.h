@@ -4,7 +4,9 @@
 #include "page.h"
 #include "buffer_manager.h"
 
-#define BTREE_ORDER 100
+// Keys per node: the largest value that fits in a page.
+// A node takes 12 * BTREE_ORDER + 16 bytes, so 340 keys use all 4096.
+#define BTREE_ORDER 340
 #define BTREE_MAX_HEIGHT 32
 
 #define BTREE_INTERNAL 0
@@ -18,6 +20,8 @@ typedef struct {
     int row_ids[BTREE_ORDER];
     int next_leaf;
 } BTreeNode;
+
+_Static_assert(sizeof(BTreeNode) <= PAGE_SIZE, "a B+ tree node must fit in a page");
 
 typedef struct {
     int root_page_id;

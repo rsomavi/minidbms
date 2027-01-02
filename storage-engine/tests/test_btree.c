@@ -171,6 +171,9 @@ static int serialize_pk_row(const Schema *schema, int id, const char *name,
     return row_serialize(schema, values, sizes, buf, PAGE_SIZE, out_size);
 }
 
+// Ascending inserts needed to split a full root and reach height 3.
+#define ROOT_SPLIT_KEYS (BTREE_ORDER + 1 + BTREE_ORDER * (BTREE_ORDER / 2))
+
 static int insert_keys(int fd, BTreeMeta *meta, const int *keys, int count, int row_id_base) {
     for (int i = 0; i < count; i++) {
         int rc = btree_insert(fd, meta, keys[i], row_id_base + keys[i]);
@@ -792,7 +795,7 @@ static int test_insert_after_leaf_split_both_halves_searchable(void) {
 
     ASSERT_INT(0, insert_keys(fd, &meta, keys, BTREE_ORDER + 1, 4000), "insert hasta split de leaf");
     ASSERT_INT(4001, btree_search(fd, &meta, 1), "busqueda funciona en mitad izquierda");
-    ASSERT_INT(4101, btree_search(fd, &meta, BTREE_ORDER + 1), "busqueda funciona en mitad derecha");
+    ASSERT_INT(4000 + BTREE_ORDER + 1, btree_search(fd, &meta, BTREE_ORDER + 1), "busqueda funciona en mitad derecha");
 
     close(fd);
     return 1;
@@ -865,16 +868,16 @@ static int test_insert_after_leaf_split_height_becomes_two(void) {
 static int test_insert_enough_keys_to_cause_root_split_height_becomes_three(void) {
     BTreeMeta meta;
     int fd;
-    int keys[5101];
+    int keys[ROOT_SPLIT_KEYS];
 
     ASSERT_INT(0, btree_init(TEST_DIR, "users"), "btree_init retorna 0");
     ASSERT_INT(0, open_initialized_tree("users", &fd, &meta), "abre arbol inicializado");
 
-    for (int i = 0; i < 5101; i++) {
+    for (int i = 0; i < ROOT_SPLIT_KEYS; i++) {
         keys[i] = i + 1;
     }
 
-    ASSERT_INT(0, insert_keys(fd, &meta, keys, 5101, 8000), "insert suficiente para split de raiz");
+    ASSERT_INT(0, insert_keys(fd, &meta, keys, ROOT_SPLIT_KEYS, 8000), "insert suficiente para split de raiz");
     ASSERT_INT(3, meta.height, "height se vuelve 3 tras split de raiz");
 
     close(fd);
@@ -884,17 +887,17 @@ static int test_insert_enough_keys_to_cause_root_split_height_becomes_three(void
 static int test_insert_after_root_split_all_keys_searchable(void) {
     BTreeMeta meta;
     int fd;
-    int keys[5101];
+    int keys[ROOT_SPLIT_KEYS];
 
     ASSERT_INT(0, btree_init(TEST_DIR, "users"), "btree_init retorna 0");
     ASSERT_INT(0, open_initialized_tree("users", &fd, &meta), "abre arbol inicializado");
 
-    for (int i = 0; i < 5101; i++) {
+    for (int i = 0; i < ROOT_SPLIT_KEYS; i++) {
         keys[i] = i + 1;
     }
 
-    ASSERT_INT(0, insert_keys(fd, &meta, keys, 5101, 9000), "insert suficiente para split de raiz");
-    ASSERT(assert_search_keys(fd, &meta, keys, 5101, 9000), "todas las claves siguen siendo buscables");
+    ASSERT_INT(0, insert_keys(fd, &meta, keys, ROOT_SPLIT_KEYS, 9000), "insert suficiente para split de raiz");
+    ASSERT(assert_search_keys(fd, &meta, keys, ROOT_SPLIT_KEYS, 9000), "todas las claves siguen siendo buscables");
 
     close(fd);
     return 1;
@@ -903,16 +906,16 @@ static int test_insert_after_root_split_all_keys_searchable(void) {
 static int test_insert_after_root_split_root_page_id_updated(void) {
     BTreeMeta meta;
     int fd;
-    int keys[5101];
+    int keys[ROOT_SPLIT_KEYS];
 
     ASSERT_INT(0, btree_init(TEST_DIR, "users"), "btree_init retorna 0");
     ASSERT_INT(0, open_initialized_tree("users", &fd, &meta), "abre arbol inicializado");
 
-    for (int i = 0; i < 5101; i++) {
+    for (int i = 0; i < ROOT_SPLIT_KEYS; i++) {
         keys[i] = i + 1;
     }
 
-    ASSERT_INT(0, insert_keys(fd, &meta, keys, 5101, 10000), "insert suficiente para split de raiz");
+    ASSERT_INT(0, insert_keys(fd, &meta, keys, ROOT_SPLIT_KEYS, 10000), "insert suficiente para split de raiz");
     ASSERT(meta.root_page_id != 1, "root_page_id cambia despues de split de raiz");
 
     close(fd);
@@ -922,16 +925,16 @@ static int test_insert_after_root_split_root_page_id_updated(void) {
 static int test_insert_after_root_split_height_equals_three(void) {
     BTreeMeta meta;
     int fd;
-    int keys[5101];
+    int keys[ROOT_SPLIT_KEYS];
 
     ASSERT_INT(0, btree_init(TEST_DIR, "users"), "btree_init retorna 0");
     ASSERT_INT(0, open_initialized_tree("users", &fd, &meta), "abre arbol inicializado");
 
-    for (int i = 0; i < 5101; i++) {
+    for (int i = 0; i < ROOT_SPLIT_KEYS; i++) {
         keys[i] = i + 1;
     }
 
-    ASSERT_INT(0, insert_keys(fd, &meta, keys, 5101, 11000), "insert suficiente para split de raiz");
+    ASSERT_INT(0, insert_keys(fd, &meta, keys, ROOT_SPLIT_KEYS, 11000), "insert suficiente para split de raiz");
     ASSERT_INT(3, meta.height, "height exacto tras split de raiz");
 
     close(fd);
@@ -1047,27 +1050,29 @@ static int test_insert_after_multiple_splits_tree_still_consistent(void) {
     return 1;
 }
 
+#define N_PERSIST (BTREE_ORDER + 25)  // one leaf split
+
 static int test_insert_persists_meta_after_reopen(void) {
     BTreeMeta meta;
     BTreeMeta loaded;
     int fd;
-    int keys[125];
+    int keys[N_PERSIST];
 
     ASSERT_INT(0, btree_init(TEST_DIR, "users"), "btree_init retorna 0");
     ASSERT_INT(0, open_initialized_tree("users", &fd, &meta), "abre arbol inicializado");
 
-    for (int i = 0; i < 125; i++) {
+    for (int i = 0; i < N_PERSIST; i++) {
         keys[i] = i + 1;
     }
 
-    ASSERT_INT(0, insert_keys(fd, &meta, keys, 125, 18000), "insert para verificar persistencia");
+    ASSERT_INT(0, insert_keys(fd, &meta, keys, N_PERSIST, 18000), "insert para verificar persistencia");
     close(fd);
 
     ASSERT_INT(0, open_initialized_tree("users", &fd, &loaded), "reabre arbol");
-    ASSERT_INT(125, loaded.n_entries, "n_entries persiste");
+    ASSERT_INT(N_PERSIST, loaded.n_entries, "n_entries persiste");
     ASSERT_INT(2, loaded.height, "height persiste");
     ASSERT_INT(18001, btree_search(fd, &loaded, 1), "search funciona tras reabrir");
-    ASSERT_INT(18125, btree_search(fd, &loaded, 125), "search extremo derecho tras reabrir");
+    ASSERT_INT(18000 + N_PERSIST, btree_search(fd, &loaded, N_PERSIST), "search extremo derecho tras reabrir");
 
     close(fd);
     return 1;
